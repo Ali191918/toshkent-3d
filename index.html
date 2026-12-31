@@ -871,10 +871,18 @@ const blobGeo = new T.PlaneGeometry(1, 1);
 /* ---------- city ---------- */
 const blocks = {};
 const dum = new T.Object3D();
+const CELLS = [], CELL = 120;
 function inst(geo, m, list) {
-  const im = new T.InstancedMesh(geo, m, Math.max(1, list.length));
-  list.forEach((p, i) => { dum.position.set(p[0], p[1], p[2]); dum.rotation.set(0, p[3] || 0, 0); dum.scale.set(p[4] || 1, p[5] || 1, p[6] || 1); dum.updateMatrix(); im.setMatrixAt(i, dum.matrix); });
-  im.count = list.length; im.instanceMatrix.needsUpdate = true; im.frustumCulled = false; scene.add(im); return im;
+  const gr = {}; list.forEach(p => { const k = Math.floor(p[0] / CELL) + ',' + Math.floor(p[2] / CELL); (gr[k] = gr[k] || []).push(p); });
+  let last = null;
+  for (const k in gr) {
+    const L = gr[k], im = new T.InstancedMesh(geo, m, L.length); let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+    L.forEach((p, i) => { dum.position.set(p[0], p[1], p[2]); dum.rotation.set(0, p[3] || 0, 0); dum.scale.set(p[4] || 1, p[5] || 1, p[6] || 1); dum.updateMatrix(); im.setMatrixAt(i, dum.matrix); x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); z0 = Math.min(z0, p[2]); z1 = Math.max(z1, p[2]); });
+    im.count = L.length; im.instanceMatrix.needsUpdate = true; im.frustumCulled = false; scene.add(im);
+    CELLS.push({ im, x: (x0 + x1) / 2, z: (z0 + z1) / 2, r: Math.hypot(x1 - x0, z1 - z0) / 2 + 14 }); last = im;
+  }
+  if (!last) { last = new T.InstancedMesh(geo, m, 1); last.count = 0; last.frustumCulled = false; scene.add(last); }
+  return last;
 }
 function scaleUV(g, w, h, d, TS, v1) {
   const uv = g.attributes.uv;
@@ -2457,6 +2465,7 @@ function update(dt) {
     try { V23.update(dt); } catch (e) { V23.err = e; }
     try { V24.update(dt); } catch (e) { V24.err = e; }
     try { V25.update(dt); } catch (e) { V25.err = e; }
+    try { V26.update(dt); } catch (e) { V26.err = e; }
     GH += (groundAt(pl.x, pl.z) - GH) * Math.min(1, 8 * dt);
     hudT -= dt;
     if (hudT <= 0) {
@@ -4105,7 +4114,57 @@ const V25 = (() => {
   return api;
 })();
 
-window.__DBG = { V25, V24, V23, NAV: () => NAV, navTarget, newVeh, place, setWanted, enterVeh, CARS, peds: () => peds, wanted: () => wanted, V21, V19, groundAt, TOW: () => TOW, vehs: () => vehs, pl: () => pl, cur: () => cur, GH: () => GH, streetName, addMoney };
+/* ---------- V26: kvadratlab chizish (cell culling), harakatlanuvchi bulutlar, anizotropiya ---------- */
+const V26 = (() => {
+  const S = { dome: null, tex: null, t: 0, an: false, fr: new T.Frustum(), pm: new T.Matrix4(), sp: new T.Sphere(), vis: 0, tot: 0 };
+  function mkClouds() {
+    const W = 512, H = 128, cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g = cv.getContext('2d'), im = g.createImageData(W, H);
+    const G = 16, GH = 6, lat = []; for (let j = 0; j <= GH; j++) { lat.push([]); for (let i = 0; i < G; i++) lat[j].push(Math.random()); }
+    const vn = (x, y, f) => { const gx = x * f * G, gy = y * f * GH, ix = Math.floor(gx), iy = Math.floor(gy), fx = gx - ix, fy = gy - iy, sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy), P = G * f | 0 || 1, h = (a, b) => { const hh = Math.sin((a % P) * 127.1 + b * 311.7) * 43758.5453; return hh - Math.floor(hh); }; const a = h(ix, iy), b = h(ix + 1, iy), c = h(ix, iy + 1), d = h(ix + 1, iy + 1); return (a + (b - a) * sx) * (1 - sy) + (c + (d - c) * sx) * sy; };
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const u = x / W, v = y / H; let n = 0, a = 0.5, f = 1; for (let o = 0; o < 4; o++) { n += a * vn(u, v, f); a *= 0.5; f *= 2; }
+      let al = Math.min(1, Math.max(0, (n - 0.5) * 2.6)); al *= Math.min(1, Math.max(0, (1 - v) * 2.6)) * Math.min(1, v * 6 + 0.15);
+      const k = (y * W + x) * 4, sh = 255 - 50 * al * (0.4 + 0.6 * v); im.data[k] = sh; im.data[k + 1] = sh; im.data[k + 2] = sh; im.data[k + 3] = al * 235;
+    }
+    g.putImageData(im, 0, 0); const tx = new T.CanvasTexture(cv); tx.wrapS = T.RepeatWrapping; tx.encoding = T.sRGBEncoding; return tx;
+  }
+  const api = {
+    err: null, S,
+    build() {
+      S.tex = mkClouds();
+      const m = new T.MeshBasicMaterial({ map: S.tex, transparent: true, depthWrite: false, side: T.BackSide, fog: false, opacity: 0.8 });
+      S.dome = new T.Mesh(new T.SphereGeometry(660, 24, 8, 0, Math.PI * 2, 0, Math.PI / 2), m); S.dome.renderOrder = -1; S.dome.frustumCulled = false; scene.add(S.dome);
+    },
+    cull() {
+      camera.updateMatrixWorld(); S.pm.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse); S.fr.setFromProjectionMatrix(S.pm);
+      let vis = 0;
+      for (const c of CELLS) {
+        const d = Math.hypot(c.x - pl.x, c.z - pl.z); let on = d < 90 + c.r;
+        if (!on && d < 270 + c.r) { S.sp.center.set(c.x, 8, c.z); S.sp.radius = c.r + 30; on = S.fr.intersectsSphere(S.sp); }
+        if (c.im.visible !== on) c.im.visible = on; if (on) vis++;
+      }
+      S.vis = vis; S.tot = CELLS.length;
+    },
+    update(dt) {
+      S.t += dt;
+      try { api.cull(); } catch (e) { api.err = e; }
+      if (S.dome) {
+        const nt = ENV.nt || 0, d = S.dome; d.position.set(camera.position.x, -20, camera.position.z); d.rotation.y += dt * 0.004;
+        d.material.opacity = 0.85 * (1 - 0.92 * nt) * (1 - 0.35 * clamp((ENV.ov || 0) + (ENV.rn || 0), 0, 1));
+        d.material.color.copy(scene.fog.color).lerp(_cw, 0.55 * (1 - nt)).multiplyScalar(1 - 0.8 * nt); d.visible = d.material.opacity > 0.03;
+      }
+      if (!S.an && S.t > 6) {
+        S.an = true; const mx = Math.min(8, renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1); if (mx > 1) {
+          const seen = new Set(); scene.traverse(o => { const ms = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : []; for (const m of ms) { const t = m && m.map; if (t && !seen.has(t) && t.isTexture && t.anisotropy < mx && t.image && !t.isCubeTexture) { seen.add(t); t.anisotropy = mx; t.needsUpdate = true; } } });
+        }
+      }
+    }
+  };
+  return api;
+})();
+try { V26.build(); } catch (e) { V26.err = e; }
+
+window.__DBG = { V26, V25, V24, V23, NAV: () => NAV, navTarget, newVeh, place, setWanted, enterVeh, CARS, peds: () => peds, wanted: () => wanted, V21, V19, groundAt, TOW: () => TOW, vehs: () => vehs, pl: () => pl, cur: () => cur, GH: () => GH, streetName, addMoney };
 
 /* ---------- first launch ---------- */
 function buildWelcome() {
