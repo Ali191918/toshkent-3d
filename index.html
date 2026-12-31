@@ -2456,6 +2456,7 @@ function update(dt) {
     try { navUpdate(dt); } catch (e) { NAV.err = e; }
     try { V23.update(dt); } catch (e) { V23.err = e; }
     try { V24.update(dt); } catch (e) { V24.err = e; }
+    try { V25.update(dt); } catch (e) { V25.err = e; }
     GH += (groundAt(pl.x, pl.z) - GH) * Math.min(1, 8 * dt);
     hudT -= dt;
     if (hudT <= 0) {
@@ -4052,7 +4053,59 @@ const V24 = (() => {
 })();
 try { V24.build(); } catch (e) { V24.err = e; }
 
-window.__DBG = { V24, V23, NAV: () => NAV, navTarget, newVeh, place, setWanted, enterVeh, CARS, peds: () => peds, wanted: () => wanted, V21, V19, groundAt, TOW: () => TOW, vehs: () => vehs, pl: () => pl, cur: () => cur, GH: () => GH, streetName, addMoney };
+/* ---------- V25: to'sib turgan binolarni yashirish (occlusion culling) ---------- */
+const V25 = (() => {
+  const S = { on: store.get('tt3-occ', 1) !== 0, list: [], occ: [], idx: 0, ready: false, t: 0, hidden: 0, tested: 0, cx: 0, cy: 0, cz: 0 };
+  /* kesma (a->p) va qutini kesishi, p dan oldin */
+  function hit(ax, ay, az, px, py, pz, b) {
+    let t0 = 0, t1 = 1; const dx = px - ax, dy = py - ay, dz = pz - az;
+    for (let k = 0; k < 3; k++) {
+      const o = k === 0 ? ax : k === 1 ? ay : az, d = k === 0 ? dx : k === 1 ? dy : dz, lo = k === 0 ? b[0] : k === 1 ? b[1] : b[2], hi = k === 0 ? b[3] : k === 1 ? b[4] : b[5];
+      if (Math.abs(d) < 1e-9) { if (o < lo || o > hi) return false; }
+      else { let a = (lo - o) / d, c = (hi - o) / d; if (a > c) { const q = a; a = c; c = q; } if (a > t0) t0 = a; if (c < t1) t1 = c; if (t0 > t1) return false; }
+    }
+    return t0 < 0.98;
+  }
+  function init() {
+    S.ready = true;
+    for (const m of scene.children) {
+      if (!m.isMesh || m.isInstancedMesh || !m.geometry || m.geometry.type !== 'BoxGeometry' || !m.material || m.material.isMeshBasicMaterial || m.material.transparent) continue;
+      if (m.rotation.y !== 0 || m.rotation.x !== 0 || m.rotation.z !== 0) continue;
+      m.updateMatrixWorld(true); const bb = new T.Box3().setFromObject(m), mn = bb.min, mx = bb.max;
+      if (mx.y < 7 || mx.y > 60 || mn.x < -5 || mx.x > SIZE + 5 || mn.z < -5 || mx.z > SIZE + 5 || mx.x - mn.x < 3 || mx.z - mn.z < 3) continue;
+      const e = { m, x0: mn.x, y0: mn.y, z0: mn.z, x1: mx.x, y1: mx.y, z1: mx.z, cx: (mn.x + mx.x) / 2, cz: (mn.z + mx.z) / 2, hid: false };
+      e.box = [e.x0 + 0.5, e.y0, e.z0 + 0.5, e.x1 - 0.5, e.y1 - 0.4, e.z1 - 0.5]; S.list.push(e); if (mx.y >= 9) S.occ.push(e);
+    }
+  }
+  function test(e, cam) {
+    const pts = [[e.x0, e.y1 - 0.2, e.z0], [e.x1, e.y1 - 0.2, e.z0], [e.x0, e.y1 - 0.2, e.z1], [e.x1, e.y1 - 0.2, e.z1], [e.cx, e.y1 - 0.2, e.cz], [e.cx, (e.y0 + e.y1) / 2, e.cz]];
+    const dE = Math.hypot(e.cx - cam.x, e.cz - cam.z);
+    const cand = []; for (const o of S.occ) { if (o === e) continue; const d = Math.hypot(o.cx - cam.x, o.cz - cam.z); if (d < dE && !(cam.x > o.x0 && cam.x < o.x1 && cam.z > o.z0 && cam.z < o.z1)) cand.push(o); }
+    for (const p of pts) {
+      let ok = false;
+      for (const o of cand) { if (hit(cam.x, cam.y, cam.z, p[0], p[1], p[2], o.box)) { ok = true; break; } }
+      if (!ok) return false;
+    }
+    return true;
+  }
+  const api = {
+    err: null, S, hit,
+    toggle(v) { S.on = v; store.set('tt3-occ', v ? 1 : 0); if (!v) for (const e of S.list) { e.m.visible = true; e.hid = false; } },
+    update(dt) {
+      S.t += dt; if (!S.ready) { if (S.t > 4) init(); return; }
+      if (!S.on || !S.list.length) return;
+      const cam = camera.position, n = S.list.length, step = Math.max(8, Math.ceil(n / 6)); let hidden = 0;
+      for (let k = 0; k < step; k++) {
+        const e = S.list[S.idx++ % n]; const far = Math.hypot(e.cx - pl.x, e.cz - pl.z) > 85 && cam.y < 40;
+        const h = far && test(e, cam); if (h !== e.hid) { e.hid = h; e.m.visible = !h; }
+      }
+      for (const e of S.list) if (e.hid) hidden++; S.hidden = hidden;
+    }
+  };
+  return api;
+})();
+
+window.__DBG = { V25, V24, V23, NAV: () => NAV, navTarget, newVeh, place, setWanted, enterVeh, CARS, peds: () => peds, wanted: () => wanted, V21, V19, groundAt, TOW: () => TOW, vehs: () => vehs, pl: () => pl, cur: () => cur, GH: () => GH, streetName, addMoney };
 
 /* ---------- first launch ---------- */
 function buildWelcome() {
